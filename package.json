@@ -1,0 +1,19 @@
+{
+  "name": "ocr-node-tesseract",
+  "version": "0.1.0",
+  "description": "Minimal Node.js OCR demo using tesseract.js",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "serve": "npx http-server public -p 8080"
+  },
+  "devDependencies": {
+    "puppeteer": "^21.0.0"
+  },
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "tesseract.js": "^4.1.1",
+    "node-fetch": "^2.6.7"
+  }
+}

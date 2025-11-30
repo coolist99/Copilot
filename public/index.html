@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>OCR -> PDF (tesseract.js + jsPDF)</title>
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; padding: 20px; max-width: 900px; margin: auto; }
+    h1 { font-size: 18px }
+    label { display:block; margin-top:10px }
+    #preview { max-width: 100%; margin-top: 10px; border: 1px solid #ddd }
+    #log { white-space: pre-wrap; background:#f7f7f7; padding:10px; border-radius:6px; margin-top:10px; max-height:200px; overflow:auto }
+    .row { display:flex; gap:10px; align-items:center; margin-top:8px }
+  </style>
+</head>
+<body>
+  <h1>OCR -> PDF 演示（浏览器端）</h1>
+
+  <label>选择图片（PNG/JPG）
+    <input id="file" type="file" accept="image/*">
+  </label>
+
+  <div class="row">
+    <label>语言：
+      <select id="lang">
+        <option value="eng" selected>English (eng)</option>
+        <option value="chi_sim">简体中文 (chi_sim)</option>
+        <option value="eng+chi_sim">中英混合 (eng+chi_sim)</option>
+      </select>
+    </label>
+
+    <button id="run">识别并生成 PDF</button>
+    <button id="download" disabled>下载 PDF</button>
+  </div>
+
+  <img id="preview" alt="preview" />
+
+  <h3>识别进度 / 日志</h3>
+  <div id="log">等待操作…</div>
+
+  <h3>识别结果（文本）</h3>
+  <textarea id="result" rows="8" style="width:100%"></textarea>
+
+  <script src="https://unpkg.com/tesseract.js@4.1.1/dist/tesseract.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script>
+    const fileInput = document.getElementById('file');
+    const preview = document.getElementById('preview');
+    const runBtn = document.getElementById('run');
+    const logEl = document.getElementById('log');
+    const resultEl = document.getElementById('result');
+    const downloadBtn = document.getElementById('download');
+    const langSel = document.getElementById('lang');
+
+    let currentDataUrl = null;
+    let lastPdfBlob = null;
+
+    fileInput.addEventListener('change', async () => {
+      const f = fileInput.files && fileInput.files[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        currentDataUrl = reader.result;
+        preview.src = currentDataUrl;
+        log('已加载图片：' + f.name);
+      };
+      reader.readAsDataURL(f);
+    });
+
+    function log(...args) {
+      logEl.textContent += '\n' + args.join(' ');
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    runBtn.addEventListener('click', async () => {
+      if (!currentDataUrl) { alert('请先选择图片'); return; }
+      runBtn.disabled = true;
+      downloadBtn.disabled = true;
+      resultEl.value = '';
+      logEl.textContent = '';
+
+      const lang = langSel.value;
+      log('开始 OCR，语言：' + lang);
+
+      try {
+        let worker = Tesseract.createWorker({
+          logger: m => {
+            if (m.status && m.progress != null) {
+              const p = Math.round(m.progress * 100);
+              log(m.status + ' ' + p + '%');
+            } else {
+              log(JSON.stringify(m));
+            }
+          }
+        });
+
+        // Some builds expose createWorker as an async factory (returns a Promise).
+        // Handle both sync and async cases so `worker.load` exists.
+        if (worker && typeof worker.then === 'function') {
+          worker = await worker;
+        }
+
+        if (!worker || typeof worker.load !== 'function') {
+          throw new Error('Tesseract worker API not available (worker.load is not a function)');
+        }
+
+        await worker.load();
+        await worker.loadLanguage(lang);
+        await worker.initialize(lang);
+
+        const { data } = await worker.recognize(currentDataUrl);
+        const text = data.text || '';
+        resultEl.value = text;
+        log('\n--- 识别完毕 ---');
+
+        await worker.terminate();
+
+        // 生成 PDF：第一页放图片，第二页放识别文本
+        const { jsPDF } = window.jspdf;
+        const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+        const pageWidth = doc.internal.pageSize.getWidth();
+        const pageHeight = doc.internal.pageSize.getHeight();
+        const margin = 20;
+
+        // 插入图片（按比例缩放至页内）
+        const img = new Image();
+        img.src = currentDataUrl;
+        await new Promise((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = reject;
+        });
+
+        let iw = img.width;
+        let ih = img.height;
+        const scale = Math.min((pageWidth - margin * 2) / iw, (pageHeight - margin * 2) / ih, 1);
+        const drawW = iw * scale;
+        const drawH = ih * scale;
+        const x = (pageWidth - drawW) / 2;
+        const y = (pageHeight - drawH) / 2;
+
+        doc.addImage(currentDataUrl, 'PNG', x, y, drawW, drawH);
+
+        // 新页放文本
+        doc.addPage();
+        const textMargin = 40;
+        const maxWidth = pageWidth - textMargin * 2;
+        const fontSize = 12;
+        doc.setFontSize(fontSize);
+        const splitText = doc.splitTextToSize(text, maxWidth);
+        doc.text(splitText, textMargin, textMargin);
+
+        // 导出 blob
+        const pdfBlob = doc.output('blob');
+        lastPdfBlob = pdfBlob;
+        downloadBtn.disabled = false;
+        const filename = `ocr-result-${Date.now()}.pdf`;
+        log('PDF 生成完毕，准备自动下载：' + filename);
+        // 自动触发下载（同时保留手动下载按钮）
+        downloadBlobAsFile(pdfBlob, filename);
+        log('已触发自动下载。');
+
+      } catch (err) {
+        console.error(err);
+        log('发生错误：' + err.message);
+        alert('处理出错：' + err.message);
+      } finally {
+        runBtn.disabled = false;
+      }
+    });
+
+    downloadBtn.addEventListener('click', () => {
+      if (!lastPdfBlob) return;
+      downloadBlobAsFile(lastPdfBlob, 'ocr-result.pdf');
+    });
+
+    function downloadBlobAsFile(blob, filename) {
+      try {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        // revoke after a short delay to ensure the download started
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } catch (err) {
+        console.error('下载失败:', err);
+        log('下载失败: ' + err.message);
+      }
+    }
+
+    // 初始说明
+    log('页面就绪。建议通过本地静态服务器打开以避免浏览器的跨域限制（例如使用 `npx http-server public`）。');
+  </script>
+</body>
+</html>
